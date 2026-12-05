@@ -1,0 +1,9 @@
+{
+  "name": "CATTE ONLINE",
+  "short_name": "CATTE",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#061b17",
+  "theme_color": "#092b22",
+  "icons": []
+}

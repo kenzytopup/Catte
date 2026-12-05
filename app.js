@@ -1,0 +1,30 @@
+(() => {
+const cfg=window.CATTE_CONFIG||{};
+const $=id=>document.getElementById(id);
+const required=['SUPABASE_URL','SUPABASE_ANON_KEY'];
+if(!window.supabase||required.some(k=>!cfg[k]||cfg[k].includes('YOUR-'))){$('authMsg').textContent='សូមកំណត់ SUPABASE_URL និង SUPABASE_ANON_KEY ក្នុង config.js ជាមុនសិន';}
+const sb=window.supabase?.createClient(cfg.SUPABASE_URL,cfg.SUPABASE_ANON_KEY);
+let mode='login', user=null, room=null, channel=null, state=null, refreshTimer=null;
+const show=id=>{['authPanel','lobby','roomPanel','gamePanel'].forEach(x=>$(x).classList.toggle('hidden',x!==id));};
+const msg=(id,t)=>$(id).textContent=t||'';
+document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{mode=b.dataset.tab;document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('active',x===b));$('authBtn').textContent=mode==='login'?'ចូលគណនី':'បង្កើតគណនី';});
+$('authBtn').onclick=async()=>{if(!sb)return;msg('authMsg','កំពុងដំណើរការ...');let email=$('email').value.trim(),password=$('password').value;if(!email||!password)return msg('authMsg','សូមបញ្ចូលអ៊ីមែល និងពាក្យសម្ងាត់');let r=mode==='login'?await sb.auth.signInWithPassword({email,password}):await sb.auth.signUp({email,password});msg('authMsg',r.error?.message||(mode==='signup'?'សូមពិនិត្យអ៊ីមែលដើម្បីបញ្ជាក់គណនី':'បានចូលគណនី'));if(!r.error&&r.data.session)boot(r.data.user);};
+$('logoutBtn').onclick=async()=>{await sb.auth.signOut();location.reload();};
+$('createRoom').onclick=async()=>{msg('lobbyMsg','កំពុងបង្កើតបន្ទប់...');let nick=$('nickname').value.trim()||'Player';let {data,error}=await sb.rpc('catte_create_room',{p_nickname:nick});if(error)return msg('lobbyMsg',error.message);await enterRoom(data);};
+$('joinRoom').onclick=async()=>{let code=$('roomCode').value.trim().toUpperCase(),nick=$('nickname').value.trim()||'Player';if(!code)return msg('lobbyMsg','សូមបញ្ចូលលេខកូដ');let {data,error}=await sb.rpc('catte_join_room',{p_code:code,p_nickname:nick});if(error)return msg('lobbyMsg',error.message);await enterRoom(data);};
+async function enterRoom(r){room=r; $('roomCodeTitle').textContent=r.code;show('roomPanel');await subscribe();await refreshRoom();if(refreshTimer)clearInterval(refreshTimer);refreshTimer=setInterval(()=>{if(room)refreshRoom();},2500);}
+async function subscribe(){if(channel)await sb.removeChannel(channel);channel=sb.channel('catte-room-'+room.id).on('postgres_changes',{event:'*',schema:'public',table:'catte_room_players',filter:'room_id=eq.'+room.id},refreshRoom).on('postgres_changes',{event:'*',schema:'public',table:'catte_games',filter:'room_id=eq.'+room.id},refreshGame).on('postgres_changes',{event:'*',schema:'public',table:'catte_plays'},refreshGame).subscribe();}
+async function refreshRoom(){if(!room)return;let {data,error}=await sb.rpc('catte_room_info',{p_room_id:room.id});if(error)return;renderPlayers(data);let mine=data.players?.find(p=>p.user_id===user.id);$('startGame').classList.toggle('hidden',!(data.owner_id===user.id&&data.players.length===4));msg('roomStatus',data.players.length+'/4 អ្នកលេង • '+(data.players.length===4?'អាចចាប់ផ្តើមបាន':'រង់ចាំអ្នកលេងបន្ថែម'));if(data.game_status==='playing')await refreshGame();}
+function renderPlayers(d){$('players').innerHTML=(d.players||[]).map((p,i)=>`<div class="player"><b>${esc(p.nickname)}</b><small>${p.user_id===d.owner_id?'ម្ចាស់បន្ទប់':'អ្នកលេង '+(i+1)}</small></div>`).join('')+'<div class="player"><b>'+(4-d.players.length)+'</b><small>កន្លែងនៅសល់</small></div>';}
+$('startGame').onclick=async()=>{let {error}=await sb.rpc('catte_start_game',{p_room_id:room.id});if(error)return msg('roomStatus',error.message);await refreshGame();};
+$('leaveRoom').onclick=async()=>{if(channel)await sb.removeChannel(channel);channel=null;room=null;state=null;if(refreshTimer)clearInterval(refreshTimer);show('lobby');};
+async function refreshGame(){if(!room)return;let {data,error}=await sb.rpc('catte_my_game_state',{p_room_id:room.id});if(error){msg('gameMsg',error.message);return;}if(!data||!data.game_id)return;state=data;show('gamePanel');renderGame();}
+function renderGame(){let s=state;$('trickTitle').textContent='វគ្គទី '+s.trick_no+' / 6';$('turnLabel').textContent=s.is_my_turn?'វេនអ្នកបោះបៀរ':'រង់ចាំវេនអ្នកផ្សេង';$('leadInfo').textContent=s.status==='finished'?'ចប់ការប្រកួត':(s.is_my_turn?'សូមជ្រើសរើសបៀរ':'កំពុងលេង...');$('trickCards').innerHTML=(s.current_plays||[]).map(p=>cardHTML(p.card,false,p.nickname)).join('');$('scoreboard').innerHTML=(s.scores||[]).map(p=>`<div class="score">${esc(p.nickname)}: <b>${p.tricks_won}</b> ពិន្ទុ</div>`).join('');$('hand').innerHTML=(s.hand||[]).map(c=>`<button class="${isRed(c)?'red':''}" data-card="${c}" ${!s.is_my_turn?'disabled':''}>${rank(c)}<span class="suit">${suit(c)}</span></button>`).join('');$('hand').querySelectorAll('button').forEach(b=>b.onclick=()=>play(b.dataset.card));msg('gameMsg',s.status==='finished'?'ការប្រកួតចប់ហើយ! អ្នកឈ្នះ៖ '+(s.winner_name||'ស្មើ'):'');}
+async function play(card){if(!state?.is_my_turn)return;let {error}=await sb.rpc('catte_play_card',{p_room_id:room.id,p_card:card});if(error)msg('gameMsg',error.message);else await refreshGame();}
+function cardHTML(c,small=false,nick=''){return `<div class="playing-card ${isRed(c)?'red':''}"><span class="corner">${rank(c)}<br>${suit(c)}</span><span class="big">${suit(c)}</span><span class="corner">${esc(nick)}</span></div>`;}
+function suit(c){return ({S:'♠',H:'♥',D:'♦',C:'♣'})[c.slice(-1)]||'?'}function rank(c){return c.slice(0,-1)}function isRed(c){return ['H','D'].includes(c.slice(-1))}
+function esc(x){return String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+async function boot(u){user=u;$('userTag').textContent=u.email||'អ្នកលេង';show('lobby');}
+sb?.auth.getSession().then(({data})=>{if(data.session)boot(data.session.user);});
+sb?.auth.onAuthStateChange((_e,s)=>{if(s)boot(s.user);});
+})();
